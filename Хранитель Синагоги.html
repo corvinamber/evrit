@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Хранитель Синагоги</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
+<style>
+:root{box-sizing:border-box;color-scheme:dark;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;background:#0b1b3a;color:#fef3c7;font-family:Georgia,'Times New Roman',serif}
+.pop{animation:pop .25s ease-out}@keyframes pop{from{transform:scale(.92);opacity:0}to{transform:scale(1);opacity:1}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const {useState,useEffect,useRef}=React; const html=htm.bind(React.createElement);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const rnd=(a,b)=>a+Math.floor(Math.random()*(b-a+1));
+const $=n=>'$'+Math.round(n).toLocaleString('ru-RU');
+const sum=(o)=>Object.values(o).reduce((a,b)=>a+b,0);
+
+const ROOMS=[
+ {id:'hall',icon:'🕍',name:'Главный молитвенный зал',base:500,eff:'Пожертвования на Шаббат +35% за уровень. Старожилы ценят порядок в зале.'},
+ {id:'kitchen',icon:'🍲',name:'Кошерная кухня и столовая',base:700,eff:'Доход от обедов, удержание новичков, +25% к эффекту мероприятий за уровень. Нужна для шеф-повара.'},
+ {id:'library',icon:'📚',name:'Библиотека и учебный класс',base:600,eff:'Привлекает молодёжь и семьи с детьми.'},
+ {id:'museum',icon:'🏺',name:'Музей истории и лавка',base:900,eff:'Пассивный доход от лавки и приток туристов.'},
+ {id:'garden',icon:'🌳',name:'Внутренний дворик (сад)',base:500,eff:'Повышает настроение всех групп, особенно семей.'},
+ {id:'facade',icon:'🏛',name:'Фасад и крыша',base:800,eff:'Престиж города и защита от случайных поломок.'},
+];
+const LV=['Заброшено','Отремонтировано','Роскошно'];
+const GR=[
+ {k:'elders',icon:'👴',name:'Старожилы',tip:'Стабильные пожертвования. Хотят порядка в Главном зале, любят раввина.'},
+ {k:'families',icon:'👨‍👩‍👧',name:'Семьи с детьми',tip:'Приходят при классе и дворике. Обеспечивают рост общины.'},
+ {k:'youth',icon:'🎓',name:'Молодёжь и студенты',tip:'Привлекаются лекциями и кухней. Сильно поднимают репутацию.'},
+ {k:'tourists',icon:'🧳',name:'Туристы',tip:'Приезжают при высокой репутации и открытом музее. Оставляют крупные суммы.'},
+];
+const STAFF=[
+ {id:'rabbi',icon:'📖',name:'Раввин',fee:600,sal:120,desc:'Старожилы и семьи довольнее, помогает в спорах.'},
+ {id:'cantor',icon:'🎶',name:'Кантор',fee:400,sal:70,desc:'Сборы на Шаббат +30%.'},
+ {id:'chef',icon:'👨‍🍳',name:'Шеф-повар (балабуста)',fee:500,sal:110,desc:'Резко притягивает молодёжь и семьи. Нужна открытая Кухня.',req:s=>s.rooms.kitchen>=1,reqT:'нужна Кухня'},
+ {id:'handy',icon:'🛠',name:'Завхоз-реставратор',fee:500,sal:80,desc:'Ремонт комнат дешевле на 25%.'},
+];
+const PROJ=[
+ {id:'grant',icon:'🏦',name:'Грант мэрии на фасад',cost:0,once:true,req:s=>s.rep>=40,reqT:'нужна репутация 40+',desc:'+$2500 и +1 уровень фасаду (бесплатно).',run:s=>({money:2500,rep:2,rooms:{facade:1}})},
+ {id:'soup',icon:'🥣',name:'Благотворительная столовая',cost:300,desc:'Сильно растит репутацию, старожилы гордятся (+3).',run:s=>({rep:6,h:{elders:3}})},
+ {id:'tour',icon:'🚌',name:'Экскурсия для школьников',cost:150,desc:'+2 семьи, +4 довольства семей, +3 репутации.',run:s=>({rep:3,n:{families:2},h:{families:4}})},
+ {id:'lect',icon:'🎤',name:'Лекторий или вечер музыки',cost:250,desc:'+3 молодёжи, +8 довольства молодёжи, +4 репутации.',run:s=>({rep:4,n:{youth:3},h:{youth:8,tourists:2}})},
+];
+
+/* ===== Звук: Web Audio, всё синтезируется на лету ===== */
+const AU=(()=>{
+ let ctx,master,dl,bus=null,wave,noise,timer,next=0,bar=0,vol=.6,sfxOn=true;
+ const hz=m=>440*Math.pow(2,(m-69)/12);
+ const init=()=>{
+  if(ctx)return true;
+  const C=window.AudioContext||window.webkitAudioContext; if(!C)return false;
+  ctx=new C(); master=ctx.createGain(); master.gain.value=vol; master.connect(ctx.destination);
+  dl=ctx.createDelay(1); dl.delayTime.value=.34;
+  const fb=ctx.createGain(); fb.gain.value=.32; const wet=ctx.createGain(); wet.gain.value=.3;
+  dl.connect(fb); fb.connect(dl); dl.connect(wet); wet.connect(master);
+  wave=ctx.createPeriodicWave(new Float32Array(8),new Float32Array([0,1,0,.45,0,.22,0,.1])); /* «кларнет»: нечётные гармоники */
+  noise=ctx.createBuffer(1,Math.floor(ctx.sampleRate*.15),ctx.sampleRate);
+  const d=noise.getChannelData(0); for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+  return true;
+ };
+ const unlock=()=>{if(init()&&ctx.state==='suspended')ctx.resume();};
+ const lead=(m,t,d)=>{
+  const o=ctx.createOscillator(); o.setPeriodicWave(wave); o.frequency.value=hz(m);
+  const l=ctx.createOscillator(),lg=ctx.createGain(); l.frequency.value=5.2;
+  lg.gain.setValueAtTime(0,t); lg.gain.linearRampToValueAtTime(9,t+d*.8); l.connect(lg); lg.connect(o.detune);
+  const f=ctx.createBiquadFilter(); f.type='lowpass'; f.frequency.value=1700;
+  const g=ctx.createGain(); g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(.3,t+.09);
+  g.gain.setValueAtTime(.3,t+Math.max(.1,d-.15)); g.gain.linearRampToValueAtTime(0,t+d+.12);
+  o.connect(f); f.connect(g); g.connect(bus); o.start(t); l.start(t); o.stop(t+d+.2); l.stop(t+d+.2);
+ };
+ const pluck=(m,t,d,v,type)=>{
+  const o=ctx.createOscillator(); o.type=type||'triangle'; o.frequency.value=hz(m);
+  const g=ctx.createGain(); g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(v,t+.02);
+  g.gain.exponentialRampToValueAtTime(.0005,t+d); o.connect(g); g.connect(bus); o.start(t); o.stop(t+d+.05);
+ };
+ /* лад Фрейгиш (D, Eb, F#, G, A, Bb, C): аккорды D – Gm – D – Am – Gm – Eb – Am – D */
+ const CH=[{r:38,c:[57,62,66]},{r:43,c:[58,62,67]},{r:38,c:[57,62,66]},{r:45,c:[57,60,64]},{r:43,c:[58,62,67]},{r:39,c:[58,63,67]},{r:45,c:[57,60,64]},{r:38,c:[57,62,66]}];
+ const MEL=[
+  [[74,1.5],[75,.5],[78,1],[75,1]],[[74,1],[72,1],[70,1],[69,1]],
+  [[70,1],[69,1],[67,1],[66,1]],[[67,1],[69,2.5],[0,.5]],
+  [[70,1.5],[72,.5],[74,1],[72,1]],[[75,1.5],[74,.5],[72,1],[70,1]],
+  [[69,1],[70,1],[72,1],[70,1]],[[69,1],[66,1],[62,2]]];
+ const schedule=()=>{
+  if(!bus)return;
+  while(next<ctx.currentTime+1.6){
+   const i=bar%8,B=.88,t=next,c=CH[i];
+   pluck(c.r,t,2.4,.22,'sine'); /* бас */
+   [1,3].forEach(b=>c.c.forEach((m,j)=>pluck(m,t+b*B+j*.012,1.1,.07))); /* «аккордеон/пианино»: ум-па */
+   let tt=t; MEL[i].forEach(([m,d])=>{if(m&&(m===62||Math.random()>.1))lead(m,tt,d*B*.95); tt+=d*B;});
+   next+=4*B; bar++;
+  }
+ };
+ const ping=(f,t,v,d)=>{
+  const o=ctx.createOscillator(),g=ctx.createGain(); o.type='sine'; o.frequency.value=f;
+  g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(v,t+.005); g.gain.exponentialRampToValueAtTime(.0005,t+d);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t+d+.05);
+ };
+ return{
+  unlock,
+  start(){unlock(); if(!ctx||bus)return; bus=ctx.createGain(); bus.gain.setValueAtTime(0,ctx.currentTime); bus.gain.setTargetAtTime(.9,ctx.currentTime,.4);
+   bus.connect(master); bus.connect(dl); next=ctx.currentTime+.15; schedule(); timer=setInterval(schedule,400);},
+  stop(){clearInterval(timer); if(!bus)return; const b=bus; bus=null; b.gain.cancelScheduledValues(ctx.currentTime); b.gain.setTargetAtTime(0,ctx.currentTime,.12); setTimeout(()=>b.disconnect(),700);},
+  setVol(v){vol=v; if(master)master.gain.setTargetAtTime(v,ctx.currentTime,.05);},
+  setSfx(b){sfxOn=b;},
+  coin(){ if(!sfxOn||!ctx)return; const t=ctx.currentTime;
+   [1319,1760,2093].forEach((f,i)=>{ping(f,t+i*.07,.09,.5); ping(f*2,t+i*.07,.025,.25);}); },
+  hammer(){ if(!sfxOn||!ctx)return;
+   [0,.26].forEach(dt=>{ const t=ctx.currentTime+dt;
+    const o=ctx.createOscillator(),g=ctx.createGain(); o.type='sine'; o.frequency.setValueAtTime(170,t); o.frequency.exponentialRampToValueAtTime(60,t+.1);
+    g.gain.setValueAtTime(.35,t); g.gain.exponentialRampToValueAtTime(.001,t+.18); o.connect(g); g.connect(master); o.start(t); o.stop(t+.2);
+    const n=ctx.createBufferSource(); n.buffer=noise; const bp=ctx.createBiquadFilter(); bp.type='bandpass'; bp.frequency.value=1200;
+    const ng=ctx.createGain(); ng.gain.setValueAtTime(.18,t); ng.gain.exponentialRampToValueAtTime(.001,t+.07);
+    n.connect(bp); bp.connect(ng); ng.connect(master); n.start(t); n.stop(t+.1); }); }
+ };
+})();
+
+const bld=s=>Math.round(sum(s.rooms)/12*100);
+const total=s=>s.g.elders.n+s.g.families.n+s.g.youth.n;
+const salaries=s=>STAFF.filter(x=>s.staff[x.id]).reduce((a,x)=>a+x.sal,0);
+const cost=(s,r)=>Math.round(r.base*(s.rooms[r.id]===0?1:2.2)*(s.staff.handy?0.75:1)/10)*10;
+const S0={money:2500,rep:12,week:1,phase:'Будни',nextEv:3,
+ rooms:{hall:0,kitchen:0,library:0,museum:0,garden:0,facade:0},
+ g:{elders:{n:15,h:50},families:{n:5,h:40},youth:{n:3,h:40},tourists:{n:0,h:50}},
+ staff:{},done:{},event:null,status:'play',
+ log:['Вы — новый хранитель старой синагоги. Здание в упадке, но у общины есть надежда.']};
+
+function fin(s){
+ if(s.status!=='play')return s;
+ if(s.money<0)return{...s,status:'lose'};
+ if(s.rep>=85&&bld(s)>=80&&total(s)>=120)return{...s,status:'win'};
+ return s;
+}
+function ap(s,d,t){
+ const g=JSON.parse(JSON.stringify(s.g));
+ for(const k in d.h||{})g[k].h=clamp(g[k].h+d.h[k],0,100);
+ for(const k in d.n||{})g[k].n=Math.max(0,g[k].n+d.n[k]);
+ const rooms={...s.rooms}; for(const k in d.rooms||{})rooms[k]=Math.min(2,rooms[k]+d.rooms[k]);
+ return fin({...s,money:s.money+(d.money||0),rep:clamp(s.rep+(d.rep||0),0,100),g,rooms,phase:'Будни',log:t?[t,...s.log].slice(0,60):s.log});
+}
+
+const EVENTS=[
+ {t:'🎩 Визит мецената',x:'Пожилой меценат осмотрел здание и готов помочь общине.',c:[
+  {l:'Принять анонимное пожертвование',d:()=>({money:2000,rep:2})},
+  {l:'Попросить поддержать детский класс',d:()=>({money:1000,n:{families:2},h:{families:8}})}]},
+ {t:'🏢 Проверка из мэрии',x:'Инспектор пришёл с планшетом и строгим лицом.',c:[
+  {l:'Устранить замечания срочно (−$300)',d:()=>({money:-300,rep:4})},
+  {l:'Оспорить замечания (риск)',d:()=>Math.random()<.5?{rep:6}:{rep:-8,money:-200}}]},
+ {t:'⚖ Спор молодёжи и старожилов',x:'Молодёжь хочет вечер музыки в зале, старожилы против.',c:[
+  {l:'Поддержать старожилов',d:()=>({h:{elders:12,youth:-12}})},
+  {l:'Поддержать молодёжь',d:()=>({h:{elders:-12,youth:12},rep:2})},
+  {l:'Компромисс: вечер диалога (−$150)',d:s=>({money:-150,rep:2,h:{elders:4+(s.staff.rabbi?4:0),youth:4+(s.staff.rabbi?4:0)}})}]},
+ {t:'🧳 Предложение от турфирмы',x:'Агентство хочет включить синагогу в маршрут по городу.',c:[
+  {l:'Принять договор',d:()=>({money:800,rep:-2,h:{tourists:10,elders:-5}})},
+  {l:'Договор с условиями (−$200)',d:()=>({money:300,rep:3,h:{tourists:5}})},
+  {l:'Отказаться',d:()=>({h:{elders:4}})}]},
+ {t:'🌧 Протекает крыша',x:'После ливня вода снова нашла дорогу внутрь.',ok:s=>s.rooms.facade<2,c:[
+  {l:'Срочный ремонт (−$400)',d:()=>({money:-400,rep:1})},
+  {l:'Расставить вёдра',d:()=>({rep:-3,h:{elders:-5}})}]},
+ {t:'🎭 Фестиваль еврейской культуры',x:'Город проводит фестиваль и зовёт вас участвовать.',c:[
+  {l:'Участвовать (−$300)',d:()=>({money:-300,rep:6,n:{youth:3},h:{tourists:6}})},
+  {l:'Пропустить',d:()=>({})}]},
+];
+
+function nextWeek(p){
+ const r=p.rooms,st=p.staff,g=JSON.parse(JSON.stringify(p.g)); let lg=[];
+ g.tourists.n=p.rep>=30?Math.round((p.rep-20)/4*(1+r.museum*0.6)):0;
+ const tg={
+  elders:30+r.hall*20+(st.rabbi?15:0)+r.facade*5+r.garden*3,
+  families:20+r.library*12+r.garden*15+r.kitchen*8+(st.rabbi?10:0)+(st.chef?8:0),
+  youth:15+r.library*10+r.kitchen*8+r.garden*5+(st.chef?15:0),
+  tourists:20+r.museum*20+r.facade*12+r.garden*8+p.rep/5};
+ for(const k in g)g[k].h=clamp(Math.round(g[k].h+(tg[k]-g[k].h)*0.3),0,100);
+ const hall=1+0.35*r.hall,cant=st.cantor?1.3:1;
+ const reg=(g.elders.n*12*g.elders.h+g.families.n*10*g.families.h+g.youth.n*6*g.youth.h)/100*hall*cant;
+ const tour=g.tourists.n*25*g.tourists.h/100*(1+0.2*r.museum);
+ const rooms=r.museum*80+r.kitchen*50*(st.chef?1.5:1);
+ const sal=salaries(p);
+ let inc=Math.round(reg+tour+rooms),dm=inc-sal;
+ lg.push(`🕯 Шаббат, неделя ${p.week}: пожертвования ${$(reg)}, туристы ${$(tour)}, комнаты ${$(rooms)}; зарплаты −${$(sal)}.`);
+ if(g.elders.h>60)g.elders.n++; else if(g.elders.h<30)g.elders.n=Math.max(0,g.elders.n-1);
+ if(g.families.h>=50)g.families.n+=Math.round(r.library+r.garden+(st.chef?1:0)+p.rep/50); else g.families.n=Math.max(0,g.families.n-1);
+ if(g.youth.h>=50)g.youth.n+=Math.round(r.library+(st.chef?2:0)+r.kitchen*0.5+p.rep/40); else g.youth.n=Math.max(0,g.youth.n-1);
+ if(Math.random()<0.3-0.12*r.facade){const c=rnd(100,250);dm-=c;lg.push(`🔧 Поломка в здании: −${$(c)}. (Фасад в хорошем состоянии защищает от поломок.)`);}
+ const avg=(g.elders.h+g.families.h+g.youth.h+g.tourists.h)/4;
+ let n={...p,g,money:p.money+dm,rep:clamp(p.rep+(avg-50)/25+g.youth.n/50,0,100),week:p.week+1,phase:'Шаббат',log:[...lg.reverse(),...p.log].slice(0,60)};
+ if(n.week>=n.nextEv){
+  const pool=EVENTS.filter(e=>!e.ok||e.ok(n));const e=pool[rnd(0,pool.length-1)];
+  n.event=e;n.nextEv=n.week+rnd(2,3);n.log=[`❗ Событие: ${e.t}`,...n.log];
+ }
+ return fin(n);
+}
+
+const Bar=({v,c='bg-amber-400'})=>html`<div class="h-1.5 rounded bg-slate-700"><div class=${'h-1.5 rounded '+c} style=${{width:clamp(v,0,100)+'%'}}></div></div>`;
+const Stat=({icon,label,tip,children})=>html`<div title=${tip} class="rounded-xl bg-blue-900/60 border border-amber-500/30 px-3 py-2 min-w-0">
+ <div class="text-xs text-amber-300/80">${icon} ${label}</div><div class="text-lg font-bold truncate">${children}</div></div>`;
+
+function App(){
+ const [s,setS]=useState(S0);const [tab,setTab]=useState('staff');const [room,setRoom]=useState(null);
+ const [mus,setMus]=useState(false);const [vol,setVol]=useState(0.6);const [sfx,setSfx]=useState(true);
+ const pm=useRef(S0.money),pl=useRef(S0.log[0]);
+ useEffect(()=>{const f=()=>AU.unlock();window.addEventListener('pointerdown',f,{once:true});return()=>window.removeEventListener('pointerdown',f);},[]);
+ useEffect(()=>{
+  const l=s.log[0];
+  if(l!==pl.current){pl.current=l; if(l&&l.startsWith('🔨 «'))AU.hammer();}
+  if(s.money>pm.current&&s.log.length>1)AU.coin();
+  pm.current=s.money;
+ },[s.log,s.money]);
+ const toggleMusic=()=>{if(mus){AU.stop();setMus(false);}else{AU.start();setMus(true);}};
+ const onVol=e=>{const v=+e.target.value;setVol(v);AU.setVol(v);};
+ const toggleSfx=()=>{AU.unlock();AU.setSfx(!sfx);setSfx(!sfx);};
+ const busy=s.status!=='play'||!!s.event;
+ const upgrade=r=>setS(p=>{const c=cost(p,r),lv=p.rooms[r.id];
+  return ap({...p,money:p.money-c},{rooms:{[r.id]:1},rep:r.id==='facade'?4:2},`🔨 «${r.name}»: ${LV[lv]} → ${LV[lv+1]} (−${$(c)}).`);});
+ const hire=x=>setS(p=>({...ap({...p,money:p.money-x.fee},{rep:1},`🧑‍💼 Нанят: ${x.name} (−${$(x.fee)}, жалованье ${$(x.sal)}/нед.).`),staff:{...p.staff,[x.id]:true}}));
+ const fire=x=>setS(p=>{const st={...p.staff};delete st[x.id];return{...p,staff:st,log:[`👋 Уволен: ${x.name}.`,...p.log]};});
+ const proj=x=>setS(p=>{const m=1+0.25*p.rooms.kitchen,d=x.run(p);
+  const sc=o=>o&&Object.fromEntries(Object.entries(o).map(([k,v])=>[k,x.id==='grant'?v:Math.round(v*m)]));
+  const dd={...d,rep:Math.round((d.rep||0)*(x.id==='grant'?1:m)),n:sc(d.n),h:sc(d.h)};
+  return ap({...p,money:p.money-x.cost,done:x.once?{...p.done,[x.id]:1}:p.done},dd,`🏙 ${x.name}${x.cost?` (−${$(x.cost)})`:''}${m>1&&x.id!=='grant'?' — кухня усилила эффект!':''}`);});
+ const choose=c=>setS(p=>{const e=p.event;const n=ap({...p,event:null},c.d(p),`✍ «${e.t}» — ${c.l}`);return{...n,phase:'Шаббат'};});
+ const b=bld(s),income=salaries(s);
+ const rm=room&&ROOMS.find(r=>r.id===room);
+ return html`<div class="min-h-screen bg-gradient-to-b from-blue-950 via-blue-900 to-slate-900 p-3">
+ <div class="max-w-6xl mx-auto space-y-3">
+  <div class="flex items-center justify-between gap-2 flex-wrap">
+   <h1 class="text-2xl sm:text-3xl font-bold text-amber-300">✡ Хранитель Синагоги</h1>
+   <div class="flex items-center gap-2 rounded-xl bg-blue-900/60 border border-amber-500/30 px-3 py-1.5">
+    <button onClick=${toggleMusic} title="Фоновая музыка (клезмер, лад Фрейгиш)" class=${'px-2 py-1 rounded-lg text-sm font-semibold '+(mus?'bg-amber-500 text-blue-950':'bg-blue-800/70 hover:bg-blue-700')}>${mus?'🎵 Музыка вкл.':'▶ Включить музыку'}</button>
+    <span title="Громкость">🔊</span>
+    <input type="range" min="0" max="1" step="0.05" value=${vol} onInput=${onVol} title="Громкость" class="w-24 accent-amber-400"/>
+    <button onClick=${toggleSfx} title=${sfx?'Звуковые эффекты включены':'Звуковые эффекты выключены'} class="px-1">${sfx?'🔔':'🔕'}</button>
+   </div>
+  </div>
+  <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+   <${Stat} icon="💰" label="Бюджет" tip="Пополняется пожертвованиями, грантами и доходом комнат; уходит на ремонт и зарплаты. Ниже нуля — банкротство.">
+    <span class=${s.money<300?'text-red-300':''}>${$(s.money)}</span><//>
+   <${Stat} icon="⭐" label="Репутация в городе" tip="Открывает гранты мэрии и приток туристов.">${Math.round(s.rep)} / 100<${Bar} v=${s.rep}/><//>
+   <${Stat} icon="🏛" label="Уют и состояние" tip="Считается от уровней всех комнат.">${b}%<${Bar} v=${b} c="bg-sky-400"/><//>
+   <${Stat} icon="📅" label=${'Неделя '+s.week} tip="После «Провести Шаббат» фаза меняется на Шаббат.">${s.phase==='Шаббат'?'🕯 Шаббат':'Будни'}<//>
+  </div>
+  <div class="text-center text-xs text-blue-200">🎯 Цель: репутация 85+, состояние 80%+, не менее 120 прихожан (без туристов). Банкротство — поражение.</div>
+  <div class="grid lg:grid-cols-12 gap-3">
+   <div class="lg:col-span-3 rounded-2xl border border-amber-500/40 bg-blue-950/60 p-3 space-y-3">
+    <div class="font-semibold text-amber-300">👥 Община и гости</div>
+    ${GR.map(x=>{const g=s.g[x.k];return html`<div key=${x.k} title=${x.tip} class="rounded-lg bg-blue-900/50 p-2">
+     <div class="flex justify-between text-sm"><span>${x.icon} ${x.name}</span><b>${g.n}</b></div>
+     <div class="text-xs text-blue-200 mb-1">Довольство: ${g.h}%</div>
+     <${Bar} v=${g.h} c=${g.h>=60?'bg-emerald-400':g.h>=35?'bg-amber-400':'bg-red-400'}/></div>`;})}
+    <div class="text-xs text-blue-300">Наведите курсор на группу, чтобы увидеть её запросы.</div>
+   </div>
+   <div class="lg:col-span-6 rounded-2xl border border-amber-500/40 bg-blue-900/40 p-3">
+    <div class="font-semibold text-amber-300 mb-2">🗺 План синагоги — нажмите на комнату</div>
+    <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+     ${ROOMS.map(r=>{const lv=s.rooms[r.id];const cl=['border-slate-600 bg-slate-800/60 grayscale-[.5]','border-sky-400 bg-blue-800/60','border-amber-400 bg-gradient-to-br from-amber-600/40 to-blue-800/60'][lv];
+      return html`<button key=${r.id} onClick=${()=>setRoom(r.id)} title=${r.eff} class=${'rounded-xl border-2 p-3 text-center hover:scale-[1.03] transition '+cl}>
+       <div class="text-3xl">${r.icon}</div><div class="text-sm font-semibold mt-1">${r.name}</div>
+       <div class="text-xs mt-1 text-amber-200">${LV[lv]}</div>
+       <div class="flex justify-center gap-1 mt-1">${[0,1].map(i=>html`<span key=${i} class=${'w-2 h-2 rounded-full '+(lv>i?'bg-amber-400':'bg-slate-600')}></span>`)}</div></button>`;})}
+    </div>
+    <button disabled=${busy} onClick=${()=>setS(nextWeek)} class="w-full mt-3 py-4 rounded-2xl text-lg font-bold bg-gradient-to-r from-amber-500 to-yellow-400 text-blue-950 shadow-lg hover:brightness-110 active:scale-[.99] disabled:opacity-50">
+     🕯 Провести Шаббат / Следующая неделя</button>
+    <div class="text-center text-xs text-blue-200 mt-1">Зарплаты сейчас: ${$(income)}/нед.</div>
+   </div>
+   <div class="lg:col-span-3 rounded-2xl border border-amber-500/40 bg-blue-950/60 p-3">
+    <div class="flex gap-2 mb-3">${[['staff','🧑‍💼 Персонал'],['city','🏙 Город и квесты']].map(([k,l])=>html`<button key=${k} onClick=${()=>setTab(k)} class=${'flex-1 py-2 rounded-lg text-sm font-semibold '+(tab===k?'bg-amber-500 text-blue-950':'bg-blue-800/60 hover:bg-blue-700/60')}>${l}</button>`)}</div>
+    <div class="space-y-2">
+    ${tab==='staff'?STAFF.map(x=>{const has=s.staff[x.id],lock=x.req&&!x.req(s);const off=busy||(!has&&(lock||s.money<x.fee));
+     return html`<div key=${x.id} class="rounded-lg bg-blue-900/50 p-2 text-sm" title=${x.desc}>
+      <div class="flex justify-between"><b>${x.icon} ${x.name}</b><span class="text-amber-300">${$(x.sal)}/нед.</span></div>
+      <div class="text-xs text-blue-200 my-1">${x.desc}</div>
+      <button disabled=${has?busy:off} onClick=${()=>has?fire(x):hire(x)} class=${'w-full py-1 rounded font-semibold '+(has?'bg-slate-600':'bg-amber-500 text-blue-950')+' disabled:opacity-40'}>
+       ${has?'Уволить':lock?'🔒 '+x.reqT:'Нанять · '+$(x.fee)}</button></div>`;})
+    :PROJ.map(x=>{const done=x.once&&s.done[x.id],lock=x.req&&!x.req(s),off=busy||done||lock||s.money<x.cost;
+     return html`<div key=${x.id} class="rounded-lg bg-blue-900/50 p-2 text-sm">
+      <b>${x.icon} ${x.name}</b><div class="text-xs text-blue-200 my-1">${x.desc}</div>
+      <button disabled=${off} onClick=${()=>proj(x)} class="w-full py-1 rounded font-semibold bg-amber-500 text-blue-950 disabled:opacity-40">
+       ${done?'✓ выполнено':lock?'🔒 '+x.reqT:x.cost?'Запустить · '+$(x.cost):'Подать заявку'}</button></div>`;})}
+    </div>
+   </div>
+  </div>
+  <div class="rounded-2xl border border-amber-500/30 bg-slate-900/70 p-3">
+   <div class="font-semibold text-amber-300 mb-1">📖 Журнал событий</div>
+   <div class="max-h-40 overflow-y-auto space-y-1 text-sm text-blue-100">${s.log.map((l,i)=>html`<div key=${i+l} class=${i===0?'text-amber-100':'opacity-70'}>• ${l}</div>`)}</div>
+  </div>
+ </div>
+ ${rm&&html`<div class="fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-20" onClick=${()=>setRoom(null)}>
+  <div class="pop max-w-sm w-full rounded-2xl bg-blue-950 border-2 border-amber-400 p-5 space-y-3" onClick=${e=>e.stopPropagation()}>
+   <div class="text-xl font-bold text-amber-300">${rm.icon} ${rm.name}</div>
+   <div class="text-sm text-amber-200">Состояние: ${LV[s.rooms[rm.id]]}</div>
+   <p class="text-blue-100 text-sm">${rm.eff}</p>
+   ${s.rooms[rm.id]<2?html`<button disabled=${busy||s.money<cost(s,rm)} onClick=${()=>upgrade(rm)} class="w-full py-2 rounded-lg bg-amber-500 text-blue-950 font-bold disabled:opacity-40">
+    Улучшить до «${LV[s.rooms[rm.id]+1]}» · ${$(cost(s,rm))}</button>`:html`<div class="text-center text-amber-300 font-semibold">✨ Максимальный уровень</div>`}
+   <button onClick=${()=>setRoom(null)} class="w-full py-2 rounded-lg bg-blue-800/70">Закрыть</button>
+  </div></div>`}
+ ${s.event&&s.status==='play'&&html`<div class="fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-30">
+  <div class="pop max-w-md w-full rounded-2xl bg-blue-950 border-2 border-amber-400 p-5 space-y-3">
+   <div class="text-xl font-bold text-amber-300">${s.event.t}</div><p class="text-blue-100">${s.event.x}</p>
+   ${s.event.c.map((c,i)=>html`<button key=${i} onClick=${()=>choose(c)} class="w-full text-left px-3 py-2 rounded-lg bg-blue-800/70 hover:bg-blue-700 border border-amber-500/40">${c.l}</button>`)}
+  </div></div>`}
+ ${s.status!=='play'&&html`<div class="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-40">
+  <div class="pop max-w-md w-full rounded-2xl bg-blue-950 border-2 border-amber-400 p-6 text-center space-y-3">
+   <div class="text-5xl">${s.status==='win'?'🏆':'💸'}</div>
+   <div class="text-2xl font-bold text-amber-300">${s.status==='win'?'Культурный центр города!':'Банкротство'}</div>
+   <p class="text-blue-100">${s.status==='win'?`За ${s.week-1} нед. вы превратили руины в главный культурный центр: ${total(s)} прихожан и репутация ${Math.round(s.rep)}.`:'Деньги закончились, двери закрылись. Попробуйте ещё раз — в первую очередь поддержите доходные комнаты.'}</p>
+   <button onClick=${()=>setS(S0)} class="px-5 py-3 rounded-xl bg-amber-500 text-blue-950 font-bold">Начать заново</button>
+  </div></div>`}
+ </div>`;
+}
+ReactDOM.createRoot(document.getElementById('root')).render(html`<${App}/>`);
+</script>
+</body>
+</html>
